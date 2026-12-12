@@ -25,9 +25,9 @@ struct Destination: Sendable {
         }
         guard let normalized = components.url else { throw TapTrailError.invalidEndpoint }
         self.endpoint = normalized
+        batchURL = normalized.appendingPathComponent("v1/events/batch")
 
         let appID = appID.uuidString.lowercased()
-        batchURL = normalized.appendingPathComponent("v1/apps/\(appID)/events/batch")
         namespace = SHA256.hash(data: Data("\(normalized.absoluteString)\n\(appID)".utf8))
             .map { String(format: "%02x", $0) }.joined()
     }

@@ -40,16 +40,21 @@ struct TapTrailTests {
         #expect(sent.map(\.name) == ["app_open", "view_item"])
     }
 
-    @Test func destinationUsesCanonicalEndpointAndAppNamespace() throws {
-        let app = UUID()
+    @Test func destinationSharesBatchURLAndPreservesAppNamespaces() throws {
+        let app = try #require(UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF"))
         let first = try Destination(
             endpoint: #require(URL(string: "HTTPS://INGEST.EXAMPLE.COM:443/base///")), appID: app)
         let same = try Destination(endpoint: #require(URL(string: "https://ingest.example.com/base")), appID: app)
         let other = try Destination(endpoint: same.endpoint, appID: UUID())
+        let differentBase = try Destination(endpoint: #require(URL(string: "https://ingest.example.com")), appID: app)
         #expect(first.endpoint == same.endpoint)
+        #expect(first.batchURL.absoluteString == "https://ingest.example.com/base/v1/events/batch")
+        #expect(first.batchURL == other.batchURL)
+        // This is the 0.4.0 queue directory and Keychain account for this endpoint and App ID.
+        #expect(first.namespace == "bb2bc05a80d6517645cb6342fb48f3a31adfa44984d267a09ffea5f5b2696598")
         #expect(first.namespace == same.namespace)
         #expect(first.namespace != other.namespace)
-        #expect(first.batchURL.path == "/base/v1/apps/\(app.uuidString.lowercased())/events/batch")
+        #expect(first.namespace != differentBase.namespace)
         #expect(throws: TapTrailError.invalidEndpoint) {
             try Destination(endpoint: #require(URL(string: "http://ingest.example.com")), appID: app)
         }
@@ -61,7 +66,8 @@ struct TapTrailTests {
     @Test func urlSessionSendsTheExpectedHeadersAndPayload() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RequestProbe.self]
-        let url = try #require(URL(string: "https://collect.example.com/v1/apps/testing/events/batch"))
+        let endpoint = try #require(URL(string: "https://collect.example.com"))
+        let url = try Destination(endpoint: endpoint, appID: UUID()).batchURL
         let transport = HTTPTransport(url: url, writeKey: "test-ios-write-key", configuration: configuration)
         let body = Data("{\"events\":[]}".utf8)
         let reply = try await transport.send(body)
@@ -690,7 +696,7 @@ private final class RequestProbe: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         let valid =
-            url.path == "/v1/apps/testing/events/batch"
+            url.absoluteString == "https://collect.example.com/v1/events/batch"
             && request.httpMethod == "POST"
             && request.value(forHTTPHeaderField: "X-TapTrail-Key") == "test-ios-write-key"
             && request.value(forHTTPHeaderField: "Content-Type") == "application/json"

@@ -4,8 +4,10 @@ TapTrail 用于记录应用打开、重装和自定义事件。SDK 支持 **iOS 
 
 ## 在 Xcode 中添加 Swift Package
 
+Swift SDK `0.5.0` 需要支持 `POST /v1/events/batch` 的服务端。使用 TapTrail 服务端 `server-v0.4.0` 时，请将 SDK 从 `0.4.0` 升级到 `0.5.0`。
+
 1. 选择 **File → Add Package Dependencies**，输入 `https://github.com/TapTrail-O/TapTrail-Swift.git`。
-2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.4.0`。
+2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.5.0`。
 3. 将 `TapTrail` 库添加到 App target，提交项目的 `Package.resolved`。
 
 从本地包迁移时，先移除项目中原有的 TapTrail 本地包引用。业务代码仍使用 `import TapTrail`。本地开发时可以直接添加本仓库根目录。
@@ -13,7 +15,7 @@ TapTrail 用于记录应用打开、重装和自定义事件。SDK 支持 **iOS 
 如果通过 `Package.swift` 管理依赖，在包的 `dependencies` 中添加以下声明。
 
 ```swift
-.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.4.0")
+.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.5.0")
 ```
 
 在使用 SDK 的 target 的 `dependencies` 中添加 `.product(name: "TapTrail", package: "TapTrail-Swift")`。
@@ -41,7 +43,13 @@ func makeAnalytics(endpoint: URL, appID: UUID, writeKey: String) throws -> TapTr
 }
 ```
 
-`endpoint` 使用看板提供的 HTTPS 采集基地址，例如 `https://collector.example.com/api`。SDK 会追加 `/v1/apps/{app_id}/events/batch`。轮换同一应用的 Key 时保留相同的 endpoint 和 App ID，释放原实例后再以新 Key 初始化。
+## 上报与升级
+
+`endpoint` 使用看板提供的 HTTPS 采集基地址，例如 `https://collector.example.com/api`。SDK 向该地址下的 `POST /v1/events/batch` 上报，服务端通过 `X-TapTrail-Key` 校验写入 Key 并确定所属应用。路径中不再携带 App ID。
+
+`appID` 仍为必填参数。SDK 继续按 `endpoint` 和 `appID` 隔离本地队列和客户端身份，升级后可沿用原数据。请确保 `writeKey` 与 `appID` 属于同一应用，误用其他应用的有效 Key 可能把缓存事件发到该应用。轮换同一应用的 Key 时，保持 `endpoint` 和 `appID` 不变，释放原实例后再用新 Key 初始化。
+
+升级前请确认服务端和反向代理支持新路径。SDK 不会回退到旧路径。收到 `404` 时，当前实例会暂停发送，修正服务端或地址后需重新创建实例。
 
 ## 多应用共用代码
 
