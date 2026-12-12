@@ -1,0 +1,116 @@
+# TapTrail Swift SDK
+
+TapTrail 用于记录应用打开、重装和自定义事件。SDK 支持 **iOS / iPadOS 15、macOS 12、tvOS 15** 及以上，需要 Swift 6 工具链，无第三方依赖。
+
+## 在 Xcode 中添加 Swift Package
+
+1. 选择 **File → Add Package Dependencies**，输入 `https://github.com/TapTrail-O/TapTrail-Swift.git`。
+2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.4.0`。
+3. 将 `TapTrail` 库添加到 App target，提交项目的 `Package.resolved`。
+
+从本地包迁移时，先移除项目中原有的 TapTrail 本地包引用。业务代码仍使用 `import TapTrail`。本地开发时可以直接添加本仓库根目录。
+
+如果通过 `Package.swift` 管理依赖，在包的 `dependencies` 中添加以下声明。
+
+```swift
+.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.4.0")
+```
+
+在使用 SDK 的 target 的 `dependencies` 中添加 `.product(name: "TapTrail", package: "TapTrail-Swift")`。
+
+## 接入
+
+在看板创建 Apple 应用，勾选实际支持的设备。创建时无需填写 Bundle ID 或业务域名。复制创建结果中的 `endpoint`、`appID` 和 `writeKey`，分别传给下方的同名参数。日活和新增都按应用统计。若同一产品在 iPhone、iPad 上合并统计，创建时勾选两者，两个版本共用同一份配置。
+
+从 Swift SDK 0.4.0 起，SDK 在每次采集请求的 `X-TapTrail-Bundle-ID` 请求头中自动附上当前宿主的 `Bundle.main.bundleIdentifier`，包括重新发送升级前缓存的事件。看板的应用详情可编辑一个或多个 Bundle ID。列表为空时不限制 Bundle ID，绑定后必须匹配其中一个，缺失或不匹配均返回 HTTP 403。绑定前请先升级需要继续上报的客户端，并确认反向代理会转发这个请求头。SDK 不会把它发给 IPinfo。
+
+在主 actor 创建实例，并让 App 在整个进程生命周期持有它。每个采集地址和 App ID 对应一个实例。初始化默认等待宿主确认采集许可。
+
+```swift
+import Foundation
+import TapTrail
+
+@MainActor
+func makeAnalytics(endpoint: URL, appID: UUID, writeKey: String) throws -> TapTrail {
+    try TapTrail(
+        endpoint: endpoint,
+        appID: appID,
+        writeKey: writeKey,
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    )
+}
+```
+
+`endpoint` 使用看板提供的 HTTPS 采集基地址，例如 `https://collector.example.com/api`。SDK 会追加 `/v1/apps/{app_id}/events/batch`。轮换同一应用的 Key 时保留相同的 endpoint 和 App ID，释放原实例后再以新 Key 初始化。
+
+## 多应用共用代码
+
+如果 Mac 版与 Apple TV 版需要各自的报表，分别创建应用，再将对应的 `TapTrailApplication(appID:writeKey:)` 传给以下函数。该示例将 iPhone 和 iPad 合并到同一个应用。只需配置目标设备，SDK 根据 `TapTrailDevice.current` 选择一项，找不到时抛出 `TapTrailError.missingApplication`。
+
+```swift
+@MainActor
+func makeAnalytics(
+    endpoint: URL,
+    mobile: TapTrailApplication,
+    desktop: TapTrailApplication,
+    tv: TapTrailApplication
+) throws -> TapTrail {
+    try TapTrail(
+        endpoint: endpoint,
+        applications: [.iphone: mobile, .ipad: mobile, .mac: desktop, .appletv: tv],
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    )
+}
+```
+
+使用 `apple` Key 时，SDK 自动为事件填写 `iphone`、`ipad`、`mac` 或 `appletv`。Mac Catalyst 和运行在 Mac 上的 iOS 应用归入 `mac`。服务端对未勾选的设备返回单条 `invalid_event`。旧版 `tt_ios_` Key 沿用 `ios` 事件值，原有接入可继续使用。
+
+## 启用和撤回采集
+
+宿主确认许可后调用以下方法。
+
+```swift
+try await analytics.setEnabled(true)
+
+let queued = await analytics.track("export_completed", properties: [
+    "format": .string("pdf"),
+    "page_count": .number(3),
+    "compressed": .boolean(true)
+])
+```
+
+`track` 返回 `true` 表示事件已持久化到本地队列。事件名和属性名使用小写字母开头的字母、数字和下划线，最长 64 字符。`app_open` 和 `app_reinstall` 由 SDK 自动记录，`signup` 由业务服务端写入。属性支持字符串、双精度数值、布尔和 `.null`，最多 32 项。属性请排除邮箱、手机号和其他直接识别信息。
+
+启用采集后，SDK 在本次会话的首条事件入队时从设备请求 `https://ipinfo.io/json`。IPinfo 根据请求的公网 IP 返回位置。SDK 仅读取 `country`，将两位国家码写入本次会话各事件的顶层 `country_code`。队列在查询期间照常落盘。查询限时 2 秒，离线、超时或限流时照常上报事件。每个 SDK 实例在一次连续授权期间只查询一次，撤回许可会取消查询并清除内存中的结果。
+
+用户明确撤回采集许可时调用以下方法。
+
+```swift
+try await analytics.setEnabled(false)
+```
+
+初始等待许可会保留之前的队列和安装 ID。显式撤回会停止发送、取消可取消的请求，先持久化待清理状态，再删除本地队列、重试记录、安装标记和钥匙串记录。清理中断后，SDK 在下次启动时继续处理，完成前不会读取旧队列或恢复身份。
+
+宿主应先保存用户的撤回决定。若存储完全不可写，SDK 可能无法留下待清理标记。撤回失败时方法会抛出错误，当前实例保持停用。宿主应在存储恢复后重试撤回，跨进程重启也应在重新启用前完成重试。已经送达服务端的事件需走服务端数据处理流程。
+
+## iPhone 和 iPad 重装统计
+
+启用采集后，SDK 按应用、采集地址和 App ID 隔离随机 `client_id`。从旧版升级时沿用队列中的 UUID。客户端 UUID、当前安装标记和重装次数写入[仅本机可用的钥匙串](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly)，不通过 iCloud 钥匙串同步。沙盒另存安装标记。钥匙串暂时不可读时，SDK 在下次激活或采集时重试，不会直接另建客户端。
+
+删除应用后重新安装，若钥匙串仍有旧记录且沙盒安装标记已更换，首次进入前台时 SDK 会额外记录一次 `app_reinstall`。`properties.reinstall_count` 为该客户端从 1 开始的累计重装次数。概览按事件发生日统计重装事件条数，同一条事件重试时保持相同的 `event_id`。升级、保留数据的卸载和重新启动不会增加计数。
+
+新增按客户端首次成功上报统计。已成功上报的客户端重装后不会再次计入新增。若首次安装时一直离线，重装后才首次成功上报，新增和重装各计一次，分别归入服务端接收日和重装事件发生日。
+
+[Apple 未承诺删除应用后始终保留钥匙串记录](https://developer.apple.com/forums/thread/36442)。抹机、换机、记录被清除，或旧版从未将 UUID 迁入钥匙串时，无法关联之前的安装。原生 macOS、Mac Catalyst 和 tvOS 仍沿用原先的队列标识。
+
+## 发送与存储
+
+- 启用或回到前台时恢复待发送队列。每个前台周期自动记一次 `app_open`，已在前台时启用也会补记。原生 macOS 应用按 AppKit 激活周期记录。
+- 前台积到 20 条立即尝试发送。低量事件从队首入队起最多等待 15 秒，再按网络与退避状态尝试。后台在系统允许的执行时间内尝试发送，最多 5 秒。
+- `await analytics.flush()` 可在有效的前后台发送窗口内主动尝试，最多等待一批、5 秒，遵循已生效的退避。等待超时仍保留未确认事件。
+- 每批最多 100 条和 256 KiB。未得到完整回应时按原 ID 和原载荷重试。网络失败、429 和 5xx 会退避。服务端通过 `Retry-After` 指定的最早重试时间随队列保存，App 重启后仍然生效。413 拆批。永久 HTTP 错误会暂停发送，修正配置后重新创建实例可继续。
+- 安装 ID 和队列按采集地址与 App ID 隔离。iOS、iPadOS 和 macOS 使用应用的 `Application Support/TapTrail` 目录。tvOS 使用 `Caches/TapTrail`，系统清理缓存后可能丢失未发送记录并重新生成安装 ID。队列上限为 1,000 条或 2 MiB，最多保留 7 天。
+
+## 验证
+
+在仓库根目录运行 `swift test`，覆盖设备选择、事件校验、持久化与撤回、发送调度和协议回执。UIKit 生命周期分支可用 `TapTrail` scheme 在 iPhone、iPad 和 Apple TV 模拟器运行测试。
