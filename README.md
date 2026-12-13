@@ -10,10 +10,10 @@ SDK 按应用生成随机客户端标识，用于统计同一客户端的多次�
 
 ## 在 Xcode 中添加 Swift Package
 
-Swift SDK `0.5.0` 需要支持 `POST /v1/events/batch` 的服务端。使用 TapTrail 服务端 `server-v0.4.0` 时，请将 SDK 从 `0.4.0` 升级到 `0.5.0`。
+Swift SDK `0.5.1` 需要支持 `POST /v1/events/batch` 的服务端。使用 TapTrail 服务端 `server-v0.4.0` 时，请将 SDK 从 `0.4.0` 升级到 `0.5.1`。
 
 1. 选择 **File → Add Package Dependencies**，输入 `https://github.com/TapTrail-O/TapTrail-Swift.git`。
-2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.5.0`。
+2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.5.1`。
 3. 将 `TapTrail` 库添加到 App target，提交项目的 `Package.resolved`。
 
 从本地包迁移时，先移除项目中原有的 TapTrail 本地包引用。业务代码仍使用 `import TapTrail`。本地开发时可以直接添加本仓库根目录。
@@ -21,7 +21,7 @@ Swift SDK `0.5.0` 需要支持 `POST /v1/events/batch` 的服务端。使用 Tap
 如果通过 `Package.swift` 管理依赖，在包的 `dependencies` 中添加以下声明。
 
 ```swift
-.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.5.0")
+.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.5.1")
 ```
 
 在使用 SDK 的 target 的 `dependencies` 中添加 `.product(name: "TapTrail", package: "TapTrail-Swift")`。
@@ -30,7 +30,7 @@ Swift SDK `0.5.0` 需要支持 `POST /v1/events/batch` 的服务端。使用 Tap
 
 自有 Apple 应用接入后默认开启统计，沿用宿主应用已有的整体隐私流程，不单独弹出 TapTrail 授权提示。首次进入前台时记录一次 `app_open`，以后每个前台周期再记一次。应用内不提供统计开关或手动清除统计缓存的入口。
 
-当前源码的两种初始化方式都默认开启统计。已发布的 `0.5.0` 仍需显式传入 `enabled: true`。下方示例保留该参数，兼容两个版本。
+从 `0.5.1` 起，两种初始化方式的 `enabled` 参数都默认为 `true`。从 `0.5.0` 升级时，可以保留现有的 `enabled: true`。如果应用需要延后采集，请在初始化时显式传入 `enabled: false`。
 
 在看板创建 Apple 应用，勾选实际支持的设备。创建时无需填写 Bundle ID 或业务域名。复制创建结果中的 `endpoint`、`appID` 和 `writeKey`，分别传给下方的同名参数。日活和新增都按应用统计。若同一产品在 iPhone、iPad 上合并统计，创建时勾选两者，两个版本共用同一份配置。
 

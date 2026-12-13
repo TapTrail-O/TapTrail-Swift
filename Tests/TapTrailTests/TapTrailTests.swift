@@ -430,6 +430,8 @@ struct TapTrailTests {
         await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
         try await fixture.transport.waitForCount(1)
         await fixture.dispatcher.flush()
+        let clientID = try #require(try fixture.store.load()?.clientID)
+        #expect(try fixture.store.retryDeadline(for: clientID) != nil)
         await fixture.dispatcher.flush()
         #expect(await fixture.transport.bodies.count == 1)
         #expect(try fixture.store.load()?.events.count == 3)
@@ -440,6 +442,7 @@ struct TapTrailTests {
         #expect(batches[0].map(\.eventID) == batches[1].map(\.eventID))
         #expect(batches[0].map(\.eventID) == batches.dropFirst(2).flatMap { $0.map(\.eventID) })
         #expect(try fixture.store.load()?.events.isEmpty == true)
+        #expect(try fixture.store.retryDeadline(for: clientID) == nil)
     }
 
     @Test(arguments: [false, true])

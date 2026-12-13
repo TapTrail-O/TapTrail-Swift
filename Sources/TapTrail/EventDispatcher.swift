@@ -381,8 +381,11 @@ actor EventDispatcher {
     private func finish(id: UUID, reply: BatchReply?, cancelled: Bool) {
         guard let completed = attempt, completed.id == id else { return }
         attempt = nil
-        resumeWaiters()
-        defer { schedule() }
+        defer {
+            // Finish persisting the acknowledgement or retry deadline before flush returns.
+            schedule()
+            resumeWaiters()
+        }
         guard enabled, completed.generation == generation, !cancelled else { return }
 
         if let reply {
