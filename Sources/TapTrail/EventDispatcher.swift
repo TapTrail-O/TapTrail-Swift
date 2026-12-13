@@ -47,10 +47,9 @@ actor EventDispatcher {
     private var countryCode: String?
 
     private var foreground: Bool
-    private var foregroundRecorded = false
+    private var foregroundStart: UInt64?
     private var foregroundCycle: UInt64
     private var lifecycleRevision: UInt64 = 0
-    private var backgroundDeadline: Date?
 
     private var draining = false
     private var blocked = false
@@ -85,20 +84,20 @@ actor EventDispatcher {
         attempt?.task.cancel()
     }
 
-    func start() {
+    func start(at date: Date? = nil, uptime: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         do {
             guard enabled else {
                 try store.finishPendingErasure()
                 return
             }
-            try prepare(at: now())
+            try prepare(at: date ?? now(), uptime: uptime)
             schedule(urgent: true)
         } catch {
             logger.error("Unable to open the analytics queue.")
         }
     }
 
-    func setEnabled(_ value: Bool, at date: Date) throws {
+    func setEnabled(_ value: Bool, at date: Date, uptime: UInt64 = DispatchTime.now().uptimeNanoseconds) throws {
         if value {
             if needsErasure {
                 try store.clear()
@@ -106,26 +105,19 @@ actor EventDispatcher {
             }
             enabled = true
             blocked = false
-            try prepare(at: date)
+            try prepare(at: date, uptime: uptime)
             schedule(urgent: true)
             return
         }
 
         enabled = false
-        generation &+= 1
-        wake?.cancel()
-        wake = nil
-        attempt?.task.cancel()
-        resumeWaiters()
-        countryLookup?.cancel()
-        countryLookup = nil
+        pauseDelivery()
         countryCode = nil
         requestedCountry = false
         clientID = nil
         pendingReinstall = nil
-        foregroundRecorded = false
+        foregroundStart = nil
         events.removeAll()
-        draining = false
         blocked = false
         retryCount = 0
         retryAt = nil
@@ -135,23 +127,56 @@ actor EventDispatcher {
         needsErasure = false
     }
 
-    func setActivity(foreground: Bool, cycle: UInt64, backgroundDeadline: Date?, revision: UInt64, at date: Date) {
+    func setActivity(
+        foreground: Bool, cycle: UInt64, revision: UInt64, at date: Date,
+        uptime: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) {
         guard revision > lifecycleRevision else { return }
         lifecycleRevision = revision
-        if cycle != foregroundCycle { foregroundRecorded = false }
+        if cycle != foregroundCycle { foregroundStart = nil }
         foregroundCycle = cycle
         self.foreground = foreground
-        self.backgroundDeadline = backgroundDeadline
-        if !foreground && backgroundDeadline == nil {
-            attempt?.task.cancel()
+        guard foreground else {
+            pauseDelivery()
+            finishSession(at: date, uptime: uptime)
+            return
         }
 
         guard enabled else { return }
         do {
-            try prepare(at: date)
+            try prepare(at: date, uptime: uptime)
             schedule(urgent: true)
         } catch {
             logger.error("Unable to resume the analytics queue.")
+        }
+    }
+
+    private func pauseDelivery() {
+        generation &+= 1
+        wake?.cancel()
+        wake = nil
+        draining = false
+        attempt?.task.cancel()
+        resumeWaiters()
+        if let countryLookup {
+            countryLookup.cancel()
+            self.countryLookup = nil
+            requestedCountry = false
+            // A new lookup on resume describes only the next foreground.
+            for index in events.indices { events[index].awaitingCountry = false }
+        }
+    }
+
+    private func finishSession(at date: Date, uptime: UInt64) {
+        defer { foregroundStart = nil }
+        guard enabled, let start = foregroundStart, uptime > start else { return }
+        let milliseconds = min((uptime - start) / 1_000_000, 604_800_000)
+        guard milliseconds > 0 else { return }
+        do {
+            // Persist only. The next foreground resumes delivery of this event.
+            try append("usage_session", properties: ["duration_ms": .number(Double(milliseconds))], at: date)
+        } catch {
+            logger.error("Unable to save the foreground session.")
         }
     }
 
@@ -174,7 +199,7 @@ actor EventDispatcher {
     }
 
     func flush() async {
-        guard enabled, !Task.isCancelled else { return }
+        guard enabled, foreground, !Task.isCancelled else { return }
         var waitingForCountry = false
         if attempt == nil {
             do {
@@ -184,9 +209,7 @@ actor EventDispatcher {
                 return
             }
             let date = now()
-            if foreground || backgroundDeadline.map({ $0 > date }) == true,
-                !blocked, retryAt.map({ $0 <= date }) != false
-            {
+            if !blocked, retryAt.map({ $0 <= date }) != false {
                 if countryLookup != nil && !events.isEmpty {
                     draining = true
                     waitingForCountry = true
@@ -218,7 +241,7 @@ actor EventDispatcher {
         }
     }
 
-    private func prepare(at date: Date) throws {
+    private func prepare(at date: Date, uptime: UInt64 = DispatchTime.now().uptimeNanoseconds) throws {
         if clientID == nil {
             try store.finishPendingErasure()
             let saved = try store.load()
@@ -232,7 +255,7 @@ actor EventDispatcher {
             pendingReinstall = identity.reinstall
             events = retained
         }
-        if foreground && !foregroundRecorded {
+        if foreground && foregroundStart == nil {
             if let reinstall = pendingReinstall {
                 // Commit the counter only after enqueue. A restart between these writes reuses the event ID.
                 if !events.contains(where: { $0.id == reinstall.installationID }) {
@@ -243,13 +266,13 @@ actor EventDispatcher {
                 pendingReinstall = nil
             }
             try append("app_open", properties: [:], at: date)
-            foregroundRecorded = true
+            foregroundStart = uptime
         }
     }
 
     private func append(_ name: String, properties: [String: TapTrailProperty], at date: Date, eventID: UUID = UUID()) throws {
         guard let clientID else { throw TapTrailError.storageUnavailable }
-        if !requestedCountry, let lookupCountry {
+        if foreground, !requestedCountry, let lookupCountry {
             requestedCountry = true
             let currentGeneration = generation
             countryLookup = Task { [weak self] in
@@ -318,22 +341,20 @@ actor EventDispatcher {
     private func schedule(urgent: Bool = false) {
         wake?.cancel()
         wake = nil
-        guard enabled, !blocked, let first = events.first else {
+        guard foreground, enabled, !blocked, let first = events.first else {
             if events.isEmpty { draining = false }
             return
         }
         let date = now()
-        let background = backgroundDeadline.map { $0 > date } == true
-        guard foreground || background else { return }
         if urgent || events.count >= policy.flushThreshold { draining = true }
         guard attempt == nil, countryLookup == nil else { return }
 
-        let automatic = draining || background ? date : first.date.addingTimeInterval(policy.foregroundInterval)
+        let automatic = draining ? date : first.date.addingTimeInterval(policy.foregroundInterval)
         let delay = max(automatic, retryAt ?? .distantPast).timeIntervalSince(date)
         if delay <= 0 {
             draining = true
             startBatch()
-        } else if foreground {
+        } else {
             wake = Task { [weak self] in
                 do {
                     try await Self.sleep(delay)
@@ -345,7 +366,7 @@ actor EventDispatcher {
     }
 
     private func startBatch() {
-        guard attempt == nil, pendingReinstall == nil, let clientID else { return }
+        guard foreground, attempt == nil, pendingReinstall == nil, let clientID else { return }
         do {
             let pending = bounded(events, clientID: clientID, at: now())
             if pending.count != events.count {
@@ -372,7 +393,7 @@ actor EventDispatcher {
         let id = UUID()
         let transport = self.transport
         let task = Task { [weak self] in
-            let reply = try? await transport.send(body)
+            let reply = Task.isCancelled ? nil : try? await transport.send(body)
             await self?.finish(id: id, reply: reply, cancelled: Task.isCancelled)
         }
         attempt = Attempt(id: id, generation: generation, events: batch, task: task)

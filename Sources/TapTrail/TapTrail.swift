@@ -59,8 +59,6 @@ public enum TapTrailError: LocalizedError, Sendable {
 public final class TapTrail {
     private let dispatcher: EventDispatcher
     private var collectionAllowed: Bool
-    private var consentUpdate: Task<Void, any Error>?
-    private var consentRevision: UInt64 = 0
     private let lifecycle: AppLifecycle
 
     public convenience init(
@@ -99,42 +97,29 @@ public final class TapTrail {
         )
         self.dispatcher = dispatcher
         collectionAllowed = enabled
-        lifecycle = AppLifecycle(dispatcher: dispatcher, foreground: foreground, enabled: enabled)
-        Task { await dispatcher.start() }
+        lifecycle = AppLifecycle(dispatcher: dispatcher, foreground: foreground)
     }
 
     /// Compatibility for hosts that explicitly manage collection. Disabling erases the local queue and ID.
     public func setEnabled(_ enabled: Bool) async throws {
         collectionAllowed = enabled
-        consentRevision &+= 1
-        let revision = consentRevision
-        lifecycle.setEnabled(enabled)
-        let previous = consentUpdate
-        let dispatcher = self.dispatcher
-        let date = Date.now
-        let update = Task {
-            _ = try? await previous?.value
-            try await dispatcher.setEnabled(enabled, at: date)
-        }
-        consentUpdate = update
-        defer {
-            if consentRevision == revision { consentUpdate = nil }
-        }
-        try await update.value
+        try await lifecycle.setEnabled(enabled)
     }
 
     /// Returns true when the event has been saved locally.
     @discardableResult
     public func track(_ name: String, properties: [String: TapTrailProperty] = [:]) async -> Bool {
         guard collectionAllowed else { return false }
-        _ = try? await consentUpdate?.value
+        await lifecycle.synchronize()
         guard collectionAllowed else { return false }
         return await dispatcher.track(name, properties: properties)
     }
 
-    /// Waits at most five seconds for one delivery attempt and respects an existing backoff.
+    /// In the foreground, waits at most five seconds for one delivery attempt and respects an existing backoff.
     public func flush() async {
-        guard collectionAllowed, consentUpdate == nil else { return }
+        guard collectionAllowed else { return }
+        await lifecycle.synchronize()
+        guard collectionAllowed else { return }
         await dispatcher.flush()
     }
 }

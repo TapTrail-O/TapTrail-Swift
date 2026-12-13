@@ -63,7 +63,7 @@ struct Event: Codable, Sendable {
     }
 
     static let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    static let reservedNames: Set<String> = ["app_open", "app_reinstall", "signup"]
+    static let reservedNames: Set<String> = ["app_open", "app_reinstall", "usage_session", "signup"]
 
     init(clientID: UUID, name: String, date: Date, appVersion: String?, platform: String = "ios",
          properties: [String: TapTrailProperty], eventID: UUID = UUID()) {

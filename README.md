@@ -1,19 +1,19 @@
 # TapTrail Swift SDK
 
-TapTrail 用于记录应用打开、重装和自定义事件。SDK 支持 **iOS / iPadOS 15、macOS 12、tvOS 15** 及以上，需要 Swift 6 工具链，无第三方依赖。
+TapTrail 用于记录应用打开、重装、前台使用时长和自定义事件。SDK 支持 **iOS / iPadOS 15、macOS 12、tvOS 15** 及以上，需要 Swift 6 工具链，无第三方依赖。
 
 ## 自有 App 使用情况信息收集说明
 
-TapTrail 服务和 SDK 由上海树下小屋网络科技有限公司自主开发和运营。SDK 在公司的自有 App 中记录使用事件，服务端按应用汇总打开次数、活跃设备数等指标。我们仅用这些信息了解使用情况、改进功能和提升用户体验，不与用户账号、姓名、手机号等个人身份信息关联。
+TapTrail 服务和 SDK 由上海树下小屋网络科技有限公司自主开发和运营。SDK 在公司的自有 App 中记录使用事件，服务端按应用汇总打开次数、活跃设备数和前台使用时长等指标。我们仅用这些信息了解使用情况、改进功能和提升用户体验，不与用户账号、姓名、手机号等个人身份信息关联。
 
 SDK 按应用生成随机客户端标识，用于统计同一客户端的多次使用。iPhone 和 iPad 重装后可能沿用同一标识。接入时请勿在事件名称或属性中写入用户账号、联系方式等身份信息。
 
 ## 在 Xcode 中添加 Swift Package
 
-Swift SDK `0.5.1` 需要支持 `POST /v1/events/batch` 的服务端。使用 TapTrail 服务端 `server-v0.4.0` 时，请将 SDK 从 `0.4.0` 升级到 `0.5.1`。
+Swift SDK `0.6.0` 使用 `POST /v1/events/batch` 上报。请先将服务端和看板升级到支持 `usage_session` 的版本，再升级 SDK。已接入 `0.5.0` 或 `0.5.1` 的应用无需修改初始化代码，沿用原有客户端标识和队列。
 
 1. 选择 **File → Add Package Dependencies**，输入 `https://github.com/TapTrail-O/TapTrail-Swift.git`。
-2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.5.1`。
+2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.6.0`。
 3. 将 `TapTrail` 库添加到 App target，提交项目的 `Package.resolved`。
 
 从本地包迁移时，先移除项目中原有的 TapTrail 本地包引用。业务代码仍使用 `import TapTrail`。本地开发时可以直接添加本仓库根目录。
@@ -21,7 +21,7 @@ Swift SDK `0.5.1` 需要支持 `POST /v1/events/batch` 的服务端。使用 Tap
 如果通过 `Package.swift` 管理依赖，在包的 `dependencies` 中添加以下声明。
 
 ```swift
-.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.5.1")
+.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.6.0")
 ```
 
 在使用 SDK 的 target 的 `dependencies` 中添加 `.product(name: "TapTrail", package: "TapTrail-Swift")`。
@@ -60,7 +60,7 @@ func makeAnalytics(endpoint: URL, appID: UUID, writeKey: String) throws -> TapTr
 
 `appID` 仍为必填参数。SDK 继续按 `endpoint` 和 `appID` 隔离本地队列和客户端身份，升级后可沿用原数据。请确保 `writeKey` 与 `appID` 属于同一应用，误用其他应用的有效 Key 可能把缓存事件发到该应用。轮换同一应用的 Key 时，保持 `endpoint` 和 `appID` 不变，释放原实例后再用新 Key 初始化。
 
-升级前请确认服务端和反向代理支持新路径。SDK 不会回退到旧路径。收到 `404` 时，当前实例会暂停发送，修正服务端或地址后需重新创建实例。
+从 `server-v0.4.0` 起，服务端仅支持通过写入 Key 识别应用的采集路径。仍使用 Swift SDK `0.4.0` 的应用需要升级到 `0.5.0` 或以上版本。升级前请确认服务端和反向代理支持新路径。SDK 不会回退到旧路径。收到 `404` 时，当前实例会暂停发送，修正服务端或地址后需重新创建实例。
 
 ## 多应用共用代码
 
@@ -85,6 +85,14 @@ func makeAnalytics(
 
 使用 `apple` Key 时，SDK 自动为事件填写 `iphone`、`ipad`、`mac` 或 `appletv`。Mac Catalyst 和运行在 Mac 上的 iOS 应用归入 `mac`。服务端对未勾选的设备返回单条 `invalid_event`。旧版 `tt_ios_` Key 沿用 `ios` 事件值，原有接入可继续使用。
 
+## 前台使用时长
+
+从 `0.6.0` 起，SDK 在记录 `app_open` 时同时记下起点。iPhone、iPad 和 Apple TV 按应用进入前台到退入后台的时间计算，多个窗口共用一次前台周期。原生 macOS 以应用激活和失去激活为边界。统计覆盖前台停留时间，包括没有操作的时间。
+
+离开前台时，SDK 使用单调时钟计算整毫秒数，向本地队列写入一条 `usage_session`。事件的 `occurred_at` 是本次结束时间，属性只有 `duration_ms`，不足 1 毫秒不记录，单次最多 604800000 毫秒（7 天）。每条事件使用独立的随机事件 ID，重试时沿用该 ID。
+
+SDK 不发送周期心跳。退到后台时取消上传和地区查询，停止发送调度和重试，不向系统申请额外后台运行时间。时长在下次进入前台时随队列补传。强制退出、崩溃或系统提前挂起可能使最后一段无法保存，未再次打开或队列过期也可能使其无法送达。统计仅反映已上报的结束区间。
+
 ## 自定义事件和地区统计
 
 需要记录自定义事件时，直接调用 `track`。
@@ -97,9 +105,9 @@ let queued = await analytics.track("export_completed", properties: [
 ])
 ```
 
-`track` 返回 `true` 表示事件已持久化到本地队列。事件名和属性名使用小写字母开头的字母、数字和下划线，最长 64 字符。`app_open` 和 `app_reinstall` 由 SDK 自动记录，`signup` 由业务服务端写入。属性支持字符串、双精度数值、布尔和 `.null`，最多 32 项。属性请排除邮箱、手机号和其他直接识别信息。
+`track` 返回 `true` 表示事件已持久化到本地队列。事件名和属性名使用小写字母开头的字母、数字和下划线，最长 64 字符。`app_open`、`app_reinstall` 和 `usage_session` 由 SDK 自动记录，`signup` 由业务服务端写入。属性支持字符串、双精度数值、布尔和 `.null`，最多 32 项。属性请排除邮箱、手机号和其他直接识别信息。
 
-首条事件入队时，SDK 从设备请求一次 `https://ipinfo.io/json`。IPinfo 根据请求的公网 IP 返回位置。SDK 仅读取 `country`，将两位国家码写入本次会话各事件的顶层 `country_code`。队列在查询期间照常落盘。查询限时 2 秒，离线、超时或限流时照常上报事件。
+首次有前台事件入队时，SDK 从设备请求一次 `https://ipinfo.io/json`。IPinfo 根据请求的公网 IP 返回位置。SDK 仅读取 `country`，将两位国家码写入本次会话各事件的顶层 `country_code`。队列在查询期间照常落盘。查询限时 2 秒，离线、超时或限流时照常上报事件。如果因退入后台而取消查询，下次回到前台可重新查询。
 
 ## iPhone 和 iPad 重装统计
 
@@ -115,12 +123,12 @@ let queued = await analytics.track("export_completed", properties: [
 
 - 初始化或回到前台时恢复待发送队列。已在前台时初始化也会补记本次 `app_open`。原生 macOS 应用按 AppKit 激活周期记录。
 - 埋点日志上传成功后，SDK 自动清理已确认的本地记录，保留客户端标识。收到完整回执时，已接收和重复记录均视为成功，服务端明确永久拒绝的记录也移出队列。
-- 前台积到 20 条立即尝试发送。低量事件从队首入队起最多等待 15 秒，再按网络与退避状态尝试。后台在系统允许的执行时间内尝试发送，最多 5 秒。
-- `await analytics.flush()` 可在有效的前后台发送窗口内主动尝试，最多等待一批、5 秒，遵循已生效的退避。等待超时仍保留未确认事件。
+- 前台积到 20 条立即尝试发送。低量事件从队首入队起最多等待 15 秒，再按网络与退避状态尝试。后台只保留本地队列。
+- `await analytics.flush()` 可在前台主动尝试，最多等待一批、5 秒，遵循已生效的退避。退到后台时停止等待，未确认事件仍保留在队列中。
 - 每批最多 100 条和 256 KiB。未得到完整回应时按原 ID 和原载荷重试。网络失败、429 和 5xx 会退避。服务端通过 `Retry-After` 指定的最早重试时间随队列保存，App 重启后仍然生效。413 拆批。永久 HTTP 错误会暂停发送，修正配置后重新创建实例可继续。
 - 安装 ID 和队列按采集地址与 App ID 隔离。iOS、iPadOS 和 macOS 使用应用的 `Application Support/TapTrail` 目录。tvOS 使用 `Caches/TapTrail`，系统清理缓存后可能丢失未发送记录并重新生成安装 ID。队列上限为 1,000 条或 2 MiB。
 - SDK 在加载队列、加入新事件和发送批次前，清理自发生时起已超过 7 天（168 小时）的待发事件，正在发送的事件除外。应用长期未运行时，过期记录可能留在本机，直到 SDK 下次处理队列。
 
 ## 验证
 
-在仓库根目录运行 `swift test`，覆盖设备选择、前台打开、事件校验、持久化、发送调度和回执清理。UIKit 生命周期分支可用 `TapTrail` scheme 在 iPhone、iPad 和 Apple TV 模拟器运行测试。
+在仓库根目录运行 `swift test`，覆盖设备选择、前台打开与时长结算、后台停止发送、事件校验、持久化、发送调度和回执清理。UIKit 生命周期分支可用 `TapTrail` scheme 在 iPhone、iPad 和 Apple TV 模拟器运行测试。

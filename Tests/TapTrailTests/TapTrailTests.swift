@@ -5,6 +5,8 @@ import Testing
 
 #if os(iOS) || os(tvOS)
     import UIKit
+#elseif os(macOS)
+    import AppKit
 #endif
 
 struct TapTrailTests {
@@ -334,7 +336,8 @@ struct TapTrailTests {
         #expect(Set(sent.map(\.clientID)) == [original.clientID])
     }
 
-    @Test func reopeningWithDifferentVersionRetainsTheOriginalWireEvent() async throws {
+    @Test(arguments: [false, true])
+    func reopeningWithDifferentVersionRetainsTheOriginalWireEvent(session: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -342,9 +345,15 @@ struct TapTrailTests {
             let store = try QueueStore(root: root, namespace: "app")
             let actor = EventDispatcher(
                 store: store, transport: ScriptedTransport(script: []), appVersion: "1.0",
-                enabled: true, foreground: false
+                enabled: true, foreground: session
             )
-            #expect(await actor.track("old_version", properties: ["text": .string("中文")]))
+            if session {
+                await actor.start(uptime: 0)
+                await actor.flush()
+                await actor.setActivity(foreground: false, cycle: 1, revision: 1, at: .now, uptime: 1_000_000_000)
+            } else {
+                #expect(await actor.track("old_version", properties: ["text": .string("中文")]))
+            }
             return try #require(try store.load()?.events.first)
         }
 
@@ -357,11 +366,11 @@ struct TapTrailTests {
         await reopened.start()
         let restored = try #require(try store.load()?.events.first)
         #expect(restored.body == original.body)
-        await reopened.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await reopened.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await transport.waitForCount(1)
         await reopened.flush()
         let sent = try #require(await transport.events().first)
-        #expect(sent.map(\.name) == ["old_version", "app_open"])
+        #expect(sent.map(\.name) == [session ? "usage_session" : "old_version", "app_open"])
         #expect(sent.map(\.appVersion) == ["1.0", "2.0"])
         #expect(sent.first?.eventID == original.id)
         #expect(Set(sent.map(\.clientID)).count == 1)
@@ -375,16 +384,16 @@ struct TapTrailTests {
 
         try await fixture.dispatcher.setEnabled(true, at: .now)
         try await fixture.transport.waitForCount(1)
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await fixture.dispatcher.setEnabled(true, at: .now)
         #expect(await fixture.dispatcher.track("export_completed", properties: ["count": .number(1)]))
         try await fixture.transport.waitForCount(2)
         #expect(try await fixture.transport.events()[1].map(\.name) == ["export_completed"])
 
         // A foreground notification can reach the dispatcher before an older background notification.
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 2, backgroundDeadline: nil, revision: 3, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 2, revision: 3, at: .now)
         await fixture.dispatcher.setActivity(
-            foreground: false, cycle: 1, backgroundDeadline: nil, revision: 2, at: .now)
+            foreground: false, cycle: 1, revision: 2, at: .now)
         try await fixture.transport.waitForCount(3)
         let events = try await fixture.transport.events().flatMap { $0 }
         #expect(events.map(\.name) == ["app_open", "export_completed", "app_open"])
@@ -409,7 +418,7 @@ struct TapTrailTests {
         defer { fixture.cleanup() }
 
         #expect(await fixture.dispatcher.track("custom", properties: ["ok": .boolean(true), "nil": .null]))
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await fixture.transport.waitForCount(3)
         await fixture.dispatcher.flush()
         let bodies = await fixture.transport.bodies
@@ -427,7 +436,7 @@ struct TapTrailTests {
 
         #expect(await fixture.dispatcher.track("one", properties: [:]))
         #expect(await fixture.dispatcher.track("two", properties: [:]))
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await fixture.transport.waitForCount(1)
         await fixture.dispatcher.flush()
         let clientID = try #require(try fixture.store.load()?.clientID)
@@ -511,7 +520,7 @@ struct TapTrailTests {
                 await fixture.dispatcher.track(
                     "kept_\(index)", properties: ["text": .string(String(repeating: "中文", count: 30))]))
         }
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: now)
         try await fixture.transport.waitForCount(3)
         await fixture.dispatcher.flush()
 
@@ -527,7 +536,7 @@ struct TapTrailTests {
         for _ in 0..<101 {
             #expect(await fixture.dispatcher.track("queued", properties: [:]))
         }
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await fixture.transport.waitForCount(2)
         await fixture.dispatcher.flush()
         let batches = try await fixture.transport.events()
@@ -551,7 +560,7 @@ struct TapTrailTests {
         try await fixture.dispatcher.setEnabled(false, at: .now)
         #expect(try fixture.store.load() == nil)
         try await fixture.dispatcher.setEnabled(true, at: .now)
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 1, at: .now)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now)
         try await fixture.dispatcher.setEnabled(true, at: .now)
         #expect(await fixture.dispatcher.track("after_consent", properties: [:]))
         let replacement = try #require(try fixture.store.load()?.clientID)
@@ -574,6 +583,7 @@ struct TapTrailTests {
         defer { fixture.cleanup() }
 
         #expect(!(await fixture.dispatcher.track("app_open", properties: [:])))
+        #expect(!(await fixture.dispatcher.track("usage_session", properties: ["duration_ms": .number(30_000)])))
         #expect(!(await fixture.dispatcher.track("app_reinstall", properties: [:])))
         #expect(!(await fixture.dispatcher.track("signup", properties: [:])))
         #expect(!(await fixture.dispatcher.track("Uppercase", properties: [:])))
@@ -594,50 +604,149 @@ struct TapTrailTests {
         )
     }
 
-    @Test func inactiveWindowsGateFlushAndBackgroundExpirationCancelsTheAttempt() async throws {
-        var policy = DispatchPolicy()
-        policy.flushTimeout = 0.04
-        let fixture = try Fixture(enabled: true, foreground: false, policy: policy, script: [.hold, .accept])
+    @Test(arguments: TapTrailDevice.allCases)
+    func foregroundDurationUsesUptimeAndWaitsForTheNextForeground(_ device: TapTrailDevice) async throws {
+        let fixture = try Fixture(enabled: true, foreground: true, platform: device.rawValue)
+        defer { fixture.cleanup() }
+        let dispatcher = fixture.dispatcher
+        let date = Date.now
+        await dispatcher.start(at: date, uptime: 1_000_000_000)
+        await dispatcher.flush()
+        await dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: date, uptime: 2_000_000_000)
+
+        // A wall-clock adjustment must not produce a negative interval.
+        let end = date.addingTimeInterval(-60)
+        await dispatcher.setActivity(foreground: false, cycle: 1, revision: 2, at: end, uptime: 34_222_999_999)
+        await dispatcher.setActivity(foreground: false, cycle: 1, revision: 3, at: end, uptime: 35_000_000_000)
+        await dispatcher.flush()
+        #expect(await fixture.transport.bodies.count == 1)
+        let snapshot = try #require(try fixture.store.load())
+        #expect(snapshot.events.count == 1)
+        let saved = try #require(snapshot.events.first)
+        let session = try JSONDecoder().decode(Event.self, from: saved.body)
+        #expect(session.name == "usage_session")
+        #expect(session.platform == device.rawValue)
+        #expect(session.occurredAt == Event.dateFormat.format(end))
+        #expect(session.properties?.keys.sorted() == ["duration_ms"])
+        guard case .number(33_222)? = session.properties?["duration_ms"] else {
+            Issue.record("Expected the measured whole milliseconds")
+            return
+        }
+
+        await dispatcher.setActivity(foreground: true, cycle: 2, revision: 4, at: date, uptime: 100_000_000_000)
+        await dispatcher.flush()
+        let sent = try await fixture.transport.events().flatMap { $0 }
+        #expect(sent.map(\.name) == ["app_open", "usage_session", "app_open"])
+        #expect(sent[1].eventID == saved.id)
+        #expect(sent.allSatisfy { $0.clientID == snapshot.clientID })
+        #expect(try fixture.store.load()?.events.isEmpty == true)
+
+        await dispatcher.setActivity(foreground: false, cycle: 2, revision: 5, at: date, uptime: 100_001_000_000)
+        let next = try #require(try fixture.store.load()?.events.first)
+        let second = try JSONDecoder().decode(Event.self, from: next.body)
+        guard case .number(1)? = second.properties?["duration_ms"] else {
+            Issue.record("Time in the background must not be counted")
+            return
+        }
+    }
+
+    @Test func sessionLimitsAndRevocationKeepOnlyEnabledForegroundTime() async throws {
+        let fixture = try Fixture(enabled: false, foreground: true)
+        defer { fixture.cleanup() }
+        let dispatcher = fixture.dispatcher
+        try await dispatcher.setEnabled(true, at: .now, uptime: 3_000_000)
+        await dispatcher.flush()
+        try await dispatcher.setEnabled(false, at: .now)
+        await dispatcher.setActivity(foreground: false, cycle: 1, revision: 1, at: .now, uptime: 8_000_000)
+        #expect(try fixture.store.load() == nil)
+
+        try await dispatcher.setEnabled(true, at: .now)
+        for (i, end) in [UInt64(0), 1_000_000, 1_999_999, UInt64.max].enumerated() {
+            let cycle = UInt64(i + 2)
+            await dispatcher.setActivity(foreground: true, cycle: cycle, revision: cycle * 2, at: .now, uptime: 1_000_000)
+            await dispatcher.flush()
+            await dispatcher.setActivity(foreground: false, cycle: cycle, revision: cycle * 2 + 1, at: .now, uptime: end)
+            if end != UInt64.max { #expect(try fixture.store.load()?.events.isEmpty == true) }
+        }
+        let record = try #require(try fixture.store.load()?.events.first)
+        let event = try JSONDecoder().decode(Event.self, from: record.body)
+        guard case .number(604_800_000)? = event.properties?["duration_ms"] else {
+            Issue.record("A session may not exceed seven days")
+            return
+        }
+        try await dispatcher.setEnabled(false, at: .now)
+        #expect(try fixture.store.load() == nil)
+    }
+
+    @Test func backgroundCancelsTheAttemptAndRetryPreservesTheIDs() async throws {
+        let fixture = try Fixture(enabled: true, foreground: false, script: [.hold, .accept])
         defer { fixture.cleanup() }
         #expect(await fixture.dispatcher.track("queued", properties: [:]))
         await fixture.dispatcher.flush()
         #expect(await fixture.transport.bodies.isEmpty)
 
-        await fixture.dispatcher.setActivity(
-            foreground: false, cycle: 0, backgroundDeadline: Date.now.addingTimeInterval(5), revision: 1, at: .now
-        )
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now, uptime: 0)
         try await fixture.transport.waitForCount(1)
-        await fixture.dispatcher.setActivity(
-            foreground: false, cycle: 0, backgroundDeadline: nil, revision: 2, at: .now)
+        await fixture.dispatcher.setActivity(foreground: false, cycle: 1, revision: 2, at: .now, uptime: 50_000_000)
         await fixture.transport.finishHeld()
         await fixture.dispatcher.flush()
-        #expect(try fixture.store.load()?.events.count == 1)
-
-        await fixture.dispatcher.setActivity(foreground: true, cycle: 1, backgroundDeadline: nil, revision: 3, at: .now)
+        #expect(try fixture.store.load()?.events.count == 3)
+        #expect(await fixture.transport.bodies.count == 1)
+        await fixture.dispatcher.setActivity(foreground: true, cycle: 2, revision: 3, at: .now)
         try await fixture.transport.waitForCount(2)
         await fixture.dispatcher.flush()
         let batches = try await fixture.transport.events()
-        #expect(batches[0][0].eventID == batches[1][0].eventID)
+        #expect(batches[0].map(\.eventID) == batches[1].prefix(2).map(\.eventID))
+        #expect(batches[1].map(\.name) == ["queued", "app_open", "usage_session", "app_open"])
     }
 
-    #if os(iOS) || os(tvOS)
-        @Test @MainActor func uikitForegroundNotificationsDoNotDoubleCountOpens() async throws {
-            let fixture = try Fixture(enabled: true, foreground: false)
-            defer { fixture.cleanup() }
-            let lifecycle = AppLifecycle(dispatcher: fixture.dispatcher, foreground: false, enabled: false)
-            let center = NotificationCenter.default
-            let names = [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification]
+    @Test func backgroundBlocksCountryLookupAndDiscardsLateResponses() async throws {
+        let lookup = HeldCountryLookup()
+        let fixture = try Fixture(enabled: true, foreground: false, lookupCountry: { await lookup.call() })
+        defer { fixture.cleanup() }
+        let dispatcher = fixture.dispatcher
+        #expect(await dispatcher.track("queued", properties: [:]))
+        await dispatcher.flush()
+        #expect(await lookup.calls == 0)
+        await dispatcher.setActivity(foreground: true, cycle: 1, revision: 1, at: .now, uptime: 0)
+        try await lookup.waitForCall(1)
+        await dispatcher.setActivity(foreground: false, cycle: 1, revision: 2, at: .now, uptime: 1_000_000_000)
+        try await lookup.finish(call: 1, country: "FR")
+        await dispatcher.flush()
+        #expect(await fixture.transport.bodies.isEmpty)
+        await dispatcher.setActivity(foreground: true, cycle: 2, revision: 3, at: .now)
+        try await lookup.finish(call: 2, country: "SG")
+        await dispatcher.flush()
+        let sent = try await fixture.transport.events().flatMap { $0 }
+        #expect(sent.map(\.name) == ["queued", "app_open", "usage_session", "app_open"])
+        #expect(sent.map(\.countryCode) == [nil, nil, nil, "SG"])
+    }
 
-            for name in names { center.post(name: name, object: nil) }
-            try await fixture.transport.waitForCount(1)
-            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-            for name in names { center.post(name: name, object: nil) }
-            try await fixture.transport.waitForCount(2)
-            await fixture.dispatcher.flush()
-            #expect(try await fixture.transport.events().flatMap { $0.map(\.name) } == ["app_open", "app_open"])
-            withExtendedLifetime(lifecycle) {}
-        }
-    #endif
+    @Test @MainActor func applicationNotificationsSerializeQuickTransitions() async throws {
+        let fixture = try Fixture(enabled: true, foreground: false)
+        defer { fixture.cleanup() }
+        let lifecycle = AppLifecycle(dispatcher: fixture.dispatcher, foreground: false)
+        let center = NotificationCenter.default
+        #if os(iOS) || os(tvOS)
+            let foreground = [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification]
+            let background = UIApplication.didEnterBackgroundNotification
+        #elseif os(macOS)
+            let foreground = [NSApplication.didBecomeActiveNotification, NSApplication.didBecomeActiveNotification]
+            let background = NSApplication.didResignActiveNotification
+        #endif
+
+        for name in foreground { center.post(name: name, object: nil) }
+        await lifecycle.synchronize()
+        await fixture.dispatcher.flush()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        center.post(name: background, object: nil)
+        center.post(name: background, object: nil)
+        for name in foreground { center.post(name: name, object: nil) }
+        await lifecycle.synchronize()
+        await fixture.dispatcher.flush()
+        let sent = try await fixture.transport.events().flatMap { $0 }
+        #expect(sent.map(\.name) == ["app_open", "usage_session", "app_open"])
+    }
 }
 
 private class IPinfoProbe: URLProtocol {
