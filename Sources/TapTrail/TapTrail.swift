@@ -54,7 +54,7 @@ public enum TapTrailError: LocalizedError, Sendable {
     }
 }
 
-/// Retain one instance per App and collection endpoint for the lifetime of the host app.
+/// Collection starts by default. Retain one instance per App and endpoint for the lifetime of the host app.
 @MainActor
 public final class TapTrail {
     private let dispatcher: EventDispatcher
@@ -65,14 +65,14 @@ public final class TapTrail {
 
     public convenience init(
         endpoint: URL, applications: [TapTrailDevice: TapTrailApplication],
-        appVersion: String? = nil, enabled: Bool = false
+        appVersion: String? = nil, enabled: Bool = true
     ) throws {
         guard let app = applications[.current] else { throw TapTrailError.missingApplication }
         try self.init(endpoint: endpoint, appID: app.appID, writeKey: app.writeKey, appVersion: appVersion, enabled: enabled)
     }
 
     public init(
-        endpoint: URL, appID: UUID, writeKey: String, appVersion: String? = nil, enabled: Bool = false
+        endpoint: URL, appID: UUID, writeKey: String, appVersion: String? = nil, enabled: Bool = true
     ) throws {
         guard !writeKey.isEmpty, writeKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw TapTrailError.invalidWriteKey
@@ -103,7 +103,7 @@ public final class TapTrail {
         Task { await dispatcher.start() }
     }
 
-    /// Enable after consent. Passing false explicitly withdraws consent and erases the local queue and ID.
+    /// Compatibility for hosts that explicitly manage collection. Disabling erases the local queue and ID.
     public func setEnabled(_ enabled: Bool) async throws {
         collectionAllowed = enabled
         consentRevision &+= 1

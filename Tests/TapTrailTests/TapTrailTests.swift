@@ -33,11 +33,15 @@ struct TapTrailTests {
         await fixture.dispatcher.start()
         // flush waits for one batch. The initial app_open may already be in flight.
         await fixture.dispatcher.flush()
+        let afterOpen = try #require(try fixture.store.load())
+        #expect(afterOpen.events.isEmpty)
         #expect(await fixture.dispatcher.track("view_item", properties: [:]))
         await fixture.dispatcher.flush()
         let sent = try await fixture.transport.events().flatMap { $0 }
         #expect(sent.map(\.platform) == [device.rawValue, device.rawValue])
         #expect(sent.map(\.name) == ["app_open", "view_item"])
+        #expect(sent.allSatisfy { $0.clientID == afterOpen.clientID })
+        #expect(try fixture.store.load()?.events.isEmpty == true)
     }
 
     @Test func destinationSharesBatchURLAndPreservesAppNamespaces() throws {
