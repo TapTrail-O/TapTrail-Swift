@@ -10,10 +10,10 @@ SDK 按应用生成随机客户端标识，用于统计同一客户端的多次�
 
 ## 在 Xcode 中添加 Swift Package
 
-Swift SDK `0.6.0` 使用 `POST /v1/events/batch` 上报。请先将服务端和看板升级到支持 `usage_session` 的版本，再升级 SDK。已接入 `0.5.0` 或 `0.5.1` 的应用无需修改初始化代码，沿用原有客户端标识和队列。
+Swift SDK `0.6.1` 使用 `POST /v1/events/batch` 上报。请先将服务端和看板升级到支持 `usage_session` 的版本，再升级 SDK。从 `0.5.0`、`0.5.1` 或 `0.6.0` 升级无需修改初始化代码，沿用原有客户端标识和队列。
 
 1. 选择 **File → Add Package Dependencies**，输入 `https://github.com/TapTrail-O/TapTrail-Swift.git`。
-2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.6.0`。
+2. 将 **Dependency Rule** 设为 **Exact Version**，填写 `0.6.1`。
 3. 将 `TapTrail` 库添加到 App target，提交项目的 `Package.resolved`。
 
 从本地包迁移时，先移除项目中原有的 TapTrail 本地包引用。业务代码仍使用 `import TapTrail`。本地开发时可以直接添加本仓库根目录。
@@ -21,7 +21,7 @@ Swift SDK `0.6.0` 使用 `POST /v1/events/batch` 上报。请先将服务端和�
 如果通过 `Package.swift` 管理依赖，在包的 `dependencies` 中添加以下声明。
 
 ```swift
-.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.6.0")
+.package(url: "https://github.com/TapTrail-O/TapTrail-Swift.git", exact: "0.6.1")
 ```
 
 在使用 SDK 的 target 的 `dependencies` 中添加 `.product(name: "TapTrail", package: "TapTrail-Swift")`。
@@ -107,7 +107,7 @@ let queued = await analytics.track("export_completed", properties: [
 
 `track` 返回 `true` 表示事件已持久化到本地队列。事件名和属性名使用小写字母开头的字母、数字和下划线，最长 64 字符。`app_open`、`app_reinstall` 和 `usage_session` 由 SDK 自动记录，`signup` 由业务服务端写入。属性支持字符串、双精度数值、布尔和 `.null`，最多 32 项。属性请排除邮箱、手机号和其他直接识别信息。
 
-首次有前台事件入队时，SDK 从设备请求一次 `https://ipinfo.io/json`。IPinfo 根据请求的公网 IP 返回位置。SDK 仅读取 `country`，将两位国家码写入本次会话各事件的顶层 `country_code`。队列在查询期间照常落盘。查询限时 2 秒，离线、超时或限流时照常上报事件。如果因退入后台而取消查询，下次回到前台可重新查询。
+首次有前台事件入队时，SDK 从设备请求一次 `https://ipinfo.io/json`。IPinfo 根据请求的公网 IP 返回位置。SDK 仅读取 `country`，将两位国家码写入本次会话各事件的顶层 `country_code`。从 `0.6.1` 起，查询上限由 2 秒延长至 10 秒。查询期间队列照常落盘，查询结束后即可发送，离线、超时或限流时仍可上报事件。如果因退入后台而取消查询，下次回到前台可重新查询。
 
 ## iPhone 和 iPad 重装统计
 

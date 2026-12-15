@@ -59,6 +59,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 struct IPinfoCountry: Decodable {
+    private static let lookupTimeout: TimeInterval = 10
     let country: String
 
     static func lookup(configuration: URLSessionConfiguration = .ephemeral) async -> String? {
@@ -67,8 +68,8 @@ struct IPinfoCountry: Decodable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = 2
-        configuration.timeoutIntervalForResource = 2
+        configuration.timeoutIntervalForRequest = lookupTimeout
+        configuration.timeoutIntervalForResource = lookupTimeout
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)

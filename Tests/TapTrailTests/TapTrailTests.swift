@@ -97,6 +97,8 @@ struct TapTrailTests {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [probe]
             #expect(await IPinfoCountry.lookup(configuration: config) == expected)
+            #expect(config.timeoutIntervalForRequest == 10)
+            #expect(config.timeoutIntervalForResource == 10)
         }
     }
 
